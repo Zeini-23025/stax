@@ -1,5 +1,9 @@
 # stax
 
+<p align="center">
+  <img src="images/stax.png" alt="stax logo" width="220" />
+</p>
+
 > Run your entire stack with one command.
 
 **stax** is a zero-dependency Bash CLI that detects your project's frameworks automatically, generates a `stax.yml` config, and gives you a single consistent interface to run, build, test, and manage every service — backend, frontend, mobile, desktop, and Docker — no matter what stack you're using.
