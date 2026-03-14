@@ -14,10 +14,18 @@
 #    stax migrate [service] → run DB migrations
 #    stax install [service] → install dependencies
 #    stax docker up|down|logs|build|ps
+#    stax version           → show version info
+#    stax self-install      → install stax globally to /usr/local/bin
+#    stax self-uninstall    → remove stax from the system
 #    stax help              → show this help
 # ═══════════════════════════════════════════════════════════════════
 
 set -uo pipefail
+
+STAX_VERSION="1.0.0"
+STAX_INSTALL_DIR="/usr/local/bin"
+STAX_INSTALL_PATH="${STAX_INSTALL_DIR}/stax"
+STAX_REPO="https://raw.githubusercontent.com/your-org/stax/main/stax.sh"
 
 CONFIG_FILE="stax.yml"
 PID_DIR="/tmp/.stax_pids"
@@ -612,6 +620,175 @@ cmd_setup() {
 #  HELP
 # ═══════════════════════════════════════════════════════════════════
 
+# ═══════════════════════════════════════════════════════════════════
+#  CMD: VERSION
+# ═══════════════════════════════════════════════════════════════════
+
+cmd_version() {
+  echo ""
+  echo -e "  ${BOLD}${CYAN}stax${RESET} version ${BOLD}${STAX_VERSION}${RESET}"
+  echo ""
+
+  # Show install location
+  local install_loc
+  install_loc=$(command -v stax 2>/dev/null || echo "(not installed globally)")
+  echo -e "  ${BLUE}Location   :${RESET} ${install_loc}"
+  echo -e "  ${BLUE}Config file:${RESET} stax.yml"
+  echo -e "  ${BLUE}PID dir    :${RESET} ${PID_DIR}"
+  echo ""
+
+  # Check for update if curl is available
+  if command -v curl &>/dev/null && [[ "$STAX_REPO" != *"your-org"* ]]; then
+    info "Checking for updates..."
+    local latest
+    latest=$(curl -sf "${STAX_REPO%.sh}/VERSION" 2>/dev/null || echo "")
+    if [[ -n "$latest" && "$latest" != "$STAX_VERSION" ]]; then
+      warn "New version available: ${BOLD}${latest}${RESET}  (you have ${STAX_VERSION})"
+      echo -e "  Run ${BOLD}stax self-install${RESET} to upgrade."
+    elif [[ -n "$latest" ]]; then
+      log "Already up to date (${STAX_VERSION})"
+    else
+      warn "Could not reach update server — you may be offline."
+    fi
+  else
+    echo -e "  ${YELLOW}Tip:${RESET} Set STAX_REPO in the script to enable update checks."
+  fi
+  echo ""
+}
+
+# ═══════════════════════════════════════════════════════════════════
+#  CMD: SELF-INSTALL  — install stax globally
+# ═══════════════════════════════════════════════════════════════════
+
+cmd_self_install() {
+  local target="${1:-$STAX_INSTALL_PATH}"
+  local target_dir
+  target_dir=$(dirname "$target")
+
+  section "Installing stax"
+  info "Target: ${BOLD}${target}${RESET}"
+
+  # ── Check if already installed ───────────────────────────────────
+  if [[ -f "$target" ]]; then
+    local installed_ver=""
+    installed_ver=$(grep '^STAX_VERSION=' "$target" 2>/dev/null | cut -d'"' -f2 || echo "unknown")
+    if [[ "$installed_ver" == "$STAX_VERSION" ]]; then
+      warn "stax ${STAX_VERSION} is already installed at ${target}"
+      echo -ne "  Reinstall anyway? [y/N] "
+      read -r confirm
+      [[ "${confirm,,}" != "y" ]] && { info "Aborted."; exit 0; }
+    else
+      info "Upgrading ${BOLD}${installed_ver}${RESET} → ${BOLD}${STAX_VERSION}${RESET}"
+    fi
+  fi
+
+  # ── Check write permission ────────────────────────────────────────
+  if [[ ! -w "$target_dir" ]]; then
+    warn "No write permission to ${target_dir} — trying with sudo..."
+    if command -v sudo &>/dev/null; then
+      sudo cp "$(realpath "$0")" "$target"
+      sudo chmod +x "$target"
+    else
+      err "sudo not available. Run as root or copy manually:"
+      echo -e "  cp $(realpath "$0") ${target} && chmod +x ${target}"
+      exit 1
+    fi
+  else
+    cp "$(realpath "$0")" "$target"
+    chmod +x "$target"
+  fi
+
+  # ── Verify ───────────────────────────────────────────────────────
+  if command -v stax &>/dev/null; then
+    log "stax ${STAX_VERSION} installed at ${BOLD}${target}${RESET}"
+    echo ""
+    echo -e "  You can now run ${BOLD}stax${RESET} from anywhere."
+    echo -e "  Try: ${CYAN}stax help${RESET}"
+  else
+    log "Copied to ${target}"
+    warn "stax is not in your PATH yet."
+    echo ""
+    echo -e "  Add this to your shell config (${BOLD}~/.bashrc${RESET} or ${BOLD}~/.zshrc${RESET}):"
+    echo -e "    ${CYAN}export PATH=\"${target_dir}:\$PATH\"${RESET}"
+    echo -e "  Then run: ${BOLD}source ~/.bashrc${RESET}"
+  fi
+  echo ""
+}
+
+# ═══════════════════════════════════════════════════════════════════
+#  CMD: SELF-UNINSTALL  — remove stax from the system
+# ═══════════════════════════════════════════════════════════════════
+
+cmd_self_uninstall() {
+  section "Uninstalling stax"
+
+  # Find all installed copies
+  local locations=()
+  local cmd_path
+  cmd_path=$(command -v stax 2>/dev/null || true)
+  [[ -n "$cmd_path" ]]            && locations+=("$cmd_path")
+  [[ -f "$STAX_INSTALL_PATH" ]]   && locations+=("$STAX_INSTALL_PATH")
+
+  # Deduplicate
+  local unique_locs=()
+  for loc in "${locations[@]}"; do
+    local found=0
+    for u in "${unique_locs[@]:-}"; do [[ "$u" == "$loc" ]] && found=1 && break; done
+    [[ $found -eq 0 ]] && unique_locs+=("$loc")
+  done
+
+  if [[ ${#unique_locs[@]} -eq 0 ]]; then
+    warn "stax does not appear to be installed globally."
+    echo -e "  (Checked: ${STAX_INSTALL_PATH})"
+    exit 0
+  fi
+
+  echo -e "  ${BOLD}Found stax at:${RESET}"
+  for loc in "${unique_locs[@]}"; do
+    echo -e "    ${CYAN}${loc}${RESET}"
+  done
+  echo ""
+
+  # Also mention config/pid cleanup
+  local extras=""
+  [[ -d "$PID_DIR" ]]  && extras="${extras}\n    ${PID_DIR}  (pid files)"
+
+  echo -e "  ${BOLD}Will also remove:${RESET}"
+  [[ -n "$extras" ]] && echo -e "$extras" || echo "    (nothing else)"
+  echo ""
+
+  echo -ne "  ${YELLOW}Are you sure you want to uninstall stax? [y/N]${RESET} "
+  read -r confirm
+  [[ "${confirm,,}" != "y" ]] && { info "Aborted."; exit 0; }
+  echo ""
+
+  # Remove binaries
+  for loc in "${unique_locs[@]}"; do
+    if [[ -w "$(dirname "$loc")" ]]; then
+      rm -f "$loc"
+      log "Removed ${loc}"
+    else
+      warn "No write permission — trying sudo for ${loc}..."
+      if command -v sudo &>/dev/null; then
+        sudo rm -f "$loc" && log "Removed ${loc}"
+      else
+        err "Could not remove ${loc} — remove manually with: rm ${loc}"
+      fi
+    fi
+  done
+
+  # Remove PID dir
+  if [[ -d "$PID_DIR" ]]; then
+    rm -rf "$PID_DIR"
+    log "Removed ${PID_DIR}"
+  fi
+
+  echo ""
+  log "stax has been uninstalled."
+  echo -e "  ${YELLOW}Note:${RESET} Your ${BOLD}stax.yml${RESET} project files were NOT removed."
+  echo ""
+}
+
 show_help() {
   echo ""
   echo -e "  ${BOLD}${CYAN}stax${RESET} - Universal Full-Stack Project CLI"
@@ -639,6 +816,11 @@ show_help() {
   echo -e "    ${CYAN}stax docker logs${RESET}        docker compose logs -f"
   echo -e "    ${CYAN}stax docker build${RESET}       docker compose build"
   echo -e "    ${CYAN}stax docker ps${RESET}          docker compose ps"
+  echo ""
+  echo -e "  ${BOLD}SYSTEM${RESET}"
+  echo -e "    ${CYAN}stax version${RESET}            Show version and check for updates"
+  echo -e "    ${CYAN}stax self-install${RESET}       Install stax globally to /usr/local/bin"
+  echo -e "    ${CYAN}stax self-uninstall${RESET}     Remove stax from the system"
   echo ""
   echo -e "  ${BOLD}DETECTED FRAMEWORKS${RESET}"
   echo -e "    Backend  : Django, Flask, FastAPI, Express, Fastify, Laravel, Spring, Rails, Go, Rust, .NET"
@@ -690,6 +872,9 @@ show_menu() {
   echo -e "  ${BOLD}Docker${RESET}"
   echo "    d1) Up   d2) Down   d3) Logs   d4) Build   d5) PS"
   echo ""
+  echo -e "  ${BOLD}System${RESET}"
+  echo "    v) Version    i) Self-install    u) Self-uninstall"
+  echo ""
   echo "    h) Help    q) Quit"
   echo ""
   echo -ne "${CYAN}  Choose > ${RESET}"
@@ -701,6 +886,7 @@ show_menu() {
     7) cmd_build ;;         8) cmd_test ;;        9) cmd_migrate ;;
     d1) cmd_docker up ;;    d2) cmd_docker down ;; d3) cmd_docker logs ;;
     d4) cmd_docker build ;; d5) cmd_docker ps ;;
+    v) cmd_version ;;  i) cmd_self_install ;;  u) cmd_self_uninstall ;;
     h) show_help ;; q|Q) echo "Bye!"; exit 0 ;;
     *) warn "Unknown option."; sleep 1 ;;
   esac
@@ -725,6 +911,9 @@ case "${1:-}" in
   migrate) cmd_migrate "${2:-}" ;;
   install) cmd_install "${2:-}" ;;
   docker)  cmd_docker  "${2:-up}" ;;
+  version|-v|--version) cmd_version ;;
+  self-install)   cmd_self_install "${2:-}" ;;
+  self-uninstall) cmd_self_uninstall ;;
   help|-h|--help) show_help ;;
   "") show_menu ;;
   *)
